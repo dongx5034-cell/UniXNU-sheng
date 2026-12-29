@@ -1,4 +1,4 @@
-name: build rootfs on Linux (ubuntu)
+name: build rootfs on Linux
 
 on:
   workflow_dispatch:
@@ -16,21 +16,18 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
-      - name: Checkout device repo (linux-rootfs branch)
+      - name: Checkout device repo
         uses: actions/checkout@v4
         with:
           path: device
-          ref: linux-rootfs
+          ref: main
 
       - name: Install host tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends \
-            python3 lzfse libssl-dev openssl zstd curl git ca-certificates
+          sudo apt-get install -y --no-install-recommends python3 lzfse libssl-dev openssl zstd curl git ca-certificates
           python3 --version
-          # blacktop/ipsw Linux binary (supports `ipsw fw aea` on Linux, >= 3.1.500)
-          curl -fsSL https://github.com/blacktop/ipsw/releases/latest/download/ipsw_Linux_x86_64.tar.gz \
-            -o /tmp/ipsw.tar.gz
+          curl -fsSL https://github.com/blacktop/ipsw/releases/latest/download/ipsw_Linux_x86_64.tar.gz -o /tmp/ipsw.tar.gz
           sudo tar -xzf /tmp/ipsw.tar.gz -C /usr/local/bin ipsw
           ipsw version
 
@@ -41,97 +38,19 @@ jobs:
           git checkout 114d5fa7cfd0a8108a5c40e95dea0fd6c6aa1197
           git submodule update --init --recursive --depth 1 || true
           cd ..
-          ls core/scripts/unixnu/
+          cp device/linux-build-rootfs.py core/linux-build-rootfs.py
 
-      - name: Patch AEA decryption for Linux
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path('core/scripts/unixnu/ipsw.py')
-          s = p.read_text()
-          old = """    if platform.system() != 'Darwin':
-        raise Error(f'{path.name} is AEA encrypted; decrypting it needs macOS /usr/bin/aea')
-    tool('aea', 'macOS /usr/bin/aea decrypts AEA disk images')
-    ipsw = tool('ipsw', 'the ipsw tool fetches the AEA key (brew install blacktop/tap/ipsw)')
-    log(f'ipsw: fetching the AEA key of {path.name}')
-    result = subprocess.run([ipsw, 'fw', 'aea', '--key', str(path)], capture_output=True, text=True)
-    keys = [line.strip() for line in result.stdout.splitlines() if line.strip().startswith('base64:')]
-    if result.returncode or len(keys) != 1:
-        raise Error(f'could not fetch the AEA key of {path.name}: {result.stderr.strip()[-300:]}')
-    partial = out.with_suffix(out.suffix + '.partial')
-    log(f'ipsw: decrypting {path.name}')
-    result = subprocess.run(['/usr/bin/aea', 'decrypt', '-i', str(path), '-o', str(partial), '-key-value', keys[0]],
-                            capture_output=True, text=True)
-    if result.returncode:
-        partial.unlink(missing_ok=True)
-        raise Error(f'aea decrypt of {path.name} failed: {result.stderr.strip()[-300:]}')
-    partial.rename(out)"""
-          new = """    ipsw = tool('ipsw', 'blacktop/ipsw decrypts AEA on Linux')
-    log(f'ipsw: decrypting {path.name} on Linux via ipsw fw aea')
-    result = subprocess.run([ipsw, 'fw', 'aea', str(path), '--output', str(path.parent)], capture_output=True, text=True)
-    if result.returncode or not out.is_file():
-        raise Error(f'ipsw fw aea failed for {path.name}: {result.stderr.strip()[-300:]}')"""
-          assert old in s, 'AEA block not found - upstream changed format'
-          p.write_text(s.replace(old, new, 1))
-          print('patched ipsw.py for Linux AEA')
-          PY
-
-      - name: Setup config
+      - name: Build userdata-root.img on Linux
         working-directory: core
-        run: |
-          ./unixnu defconfig sheng_macos_defconfig -D ../device --os macos-27
+        run: python3 linux-build-rootfs.py --device ../device --os macos-27
 
-      - name: Build userdata-root.img
-        working-directory: core
-        run: |
-          python3 - <<'PY'
-          import sys
-          sys.path.insert(0, 'scripts')
-          from unixnu.cli import parser
-          from unixnu.config import Context
-          from unixnu.ipsw import Ipsw
-          from unixnu.userdata import disk_blocks, image_size
-          from pathlib import Path
-          import hashlib
-
-          ctx = Context(parser().parse_args(['build', 'userdata', '-D', '../device', '--os', 'macos-27']))
-          source = Ipsw(ctx)
-          runtime = ctx.work / 'runtime'
-          runtime.mkdir(parents=True, exist_ok=True)
-          objects = []
-          for window in ctx.board['userdata']['windows']:
-              name = window['name']
-              dmg = source.disk_image(window['component'])
-              raw = runtime / f'{name}.raw'
-              size = image_size(dmg)
-              h = hashlib.sha256()
-              with raw.open('wb') as out:
-                  for blk in disk_blocks(dmg, size):
-                      h.update(blk)
-                      out.write(blk)
-              # hashes.bin: SHA-256 of each 4096-byte block, pure content hash (no signing key)
-              hashes = runtime / f'{name}.hashes.bin'
-              with raw.open('rb') as inp, hashes.open('wb') as ht:
-                  while True:
-                      blk = inp.read(4096)
-                      if not blk:
-                          break
-                      blk = blk + b'\0' * (4096 - len(blk))
-                      ht.write(hashlib.sha256(blk).digest())
-              print(name, 'image sha256', h.hexdigest(), 'size', size, 'blocks', size // 4096)
-              objects += ['--object', f'{name}.vroot={hashes}']
-          import subprocess
-          subprocess.run(['./unixnu', 'build', 'userdata', '--os', 'macos-27', *objects], check=True)
-          PY
-          find out -name userdata-root.img -exec ls -lh {} \;
-
-      - name: Compress and upload
+      - name: Compress root image
         run: |
           ROOT="$(find core/out -name userdata-root.img | head -1)"
           test -s "$ROOT"
+          sha256sum "$ROOT" > userdata-root.img.sha256
           zstd -T0 -3 --sparse "$ROOT" -o userdata-root.img.zst
           ls -lh userdata-root.img.zst
-          sha256sum "$ROOT" > userdata-root.img.sha256
 
       - uses: actions/upload-artifact@v4
         with:
