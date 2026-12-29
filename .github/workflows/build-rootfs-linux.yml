@@ -2,6 +2,11 @@ name: build rootfs on Linux (ubuntu)
 
 on:
   workflow_dispatch:
+    inputs:
+      dummy:
+        description: trigger
+        type: string
+        default: ""
 
 permissions:
   contents: read
