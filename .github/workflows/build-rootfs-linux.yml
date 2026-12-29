@@ -27,7 +27,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends python3 lzfse libssl-dev openssl zstd curl git ca-certificates
           python3 --version
-          curl -fsSL https://github.com/blacktop/ipsw/releases/latest/download/ipsw_Linux_x86_64.tar.gz -o /tmp/ipsw.tar.gz
+          IPSW_URL=$(curl -fsSL https://api.github.com/repos/blacktop/ipsw/releases/latest | python3 -c "import json,sys; print(next(a['browser_download_url'] for a in json.load(sys.stdin)['assets'] if a['name'].startswith('ipsw_') and 'linux_x86_64.tar.gz' in a['name']))")
+          curl -fsSL "$IPSW_URL" -o /tmp/ipsw.tar.gz
           sudo tar -xzf /tmp/ipsw.tar.gz -C /usr/local/bin ipsw
           ipsw version
 
