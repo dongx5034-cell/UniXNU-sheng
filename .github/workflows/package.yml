@@ -293,8 +293,22 @@ jobs:
           # objcopy too, so every call site gets a working binary; everything else in $LLVM_DIR stays 19.1.7.
           ln -sf "$OBJCOPY" "$LLVM_DIR/bin/llvm-objcopy"
           ln -sf "$OBJCOPY" "$HOME/.llvm-binutils/llvm-objcopy"
-          for name in llvm-nm llvm-objdump llvm-as; do
-            ln -sf "$LLVM_PREFIX/$name" "$HOME/.llvm-binutils/$name"
+          LLVM20_PREFIX="$("$BREW_BIN" --prefix llvm@20 2>/dev/null || true)"
+          # The bundled LLVM dir is deliberately off PATH (XNU must use Xcode clang), so every LLVM
+          # binutils/linker the device scripts look up through tool()/shutil.which has to be exposed
+          # from .llvm-binutils: llvm-nm/llvm-objdump/llvm-as for kernel work, and ld.lld/lld/
+          # llvm-size/llvm-readelf for patch-xnu-entry-probe.py and package-sheng-boot.py (payload,
+          # boot images). Each name prefers the official 19.1.7 bundle and falls back to Homebrew
+          # llvm@20 when the bundle does not ship it.
+          for name in llvm-nm llvm-objdump llvm-as llvm-ar llvm-strip llvm-readobj llvm-size llvm-readelf ld.lld lld; do
+            if [ -x "$LLVM_PREFIX/$name" ]; then
+              ln -sf "$LLVM_PREFIX/$name" "$HOME/.llvm-binutils/$name"
+            elif [ -n "$LLVM20_PREFIX" ] && [ -x "$LLVM20_PREFIX/bin/$name" ]; then
+              ln -sf "$LLVM20_PREFIX/bin/$name" "$HOME/.llvm-binutils/$name"
+            fi
+          done
+          for name in ld.lld llvm-size llvm-readelf; do
+            [ -x "$HOME/.llvm-binutils/$name" ] || { echo "missing $name in official LLVM bundle and Homebrew llvm@20"; ls -la "$LLVM_PREFIX" | head -40; exit 1; }
           done
           
           # GITHUB_PATH only affects subsequent steps; export PATH explicitly for this step.
@@ -332,7 +346,8 @@ jobs:
           # Fail fast, naming the tool, before building.
           ok=1
           for t in brew bison cargo rustc rustup glslangValidator clang xcodebuild make git ninja cmake \
-                   dtc fdtget fdtput aea compression_tool mformat mcopy ipsw unifdef zstd; do
+                   dtc fdtget fdtput aea compression_tool mformat mcopy ipsw unifdef zstd \
+                   ld.lld llvm-size llvm-readelf llvm-nm llvm-objcopy llvm-objdump llvm-as; do
             command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
           done
           [ "$(command -v brew)" = "$HOME/.brew-shim/brew" ] || { echo "brew shim is not first on PATH"; ok=0; }
@@ -389,8 +404,25 @@ jobs:
           [ "$("$LLVM_DIR/bin/llvm-objcopy" --version | head -1)" = "$("$OBJCOPY" --version | head -1)" ] || { echo "LLVM_DIR llvm-objcopy is not the llvm@20 binary"; exit 1; }
           [ "$("$HOME/.llvm-binutils/llvm-objcopy" --version | head -1)" = "$("$OBJCOPY" --version | head -1)" ] || { echo ".llvm-binutils llvm-objcopy is not the llvm@20 binary"; exit 1; }
           [ "$("$SHIM_BREW" --prefix llvm)/bin/llvm-objcopy" -ef "$OBJCOPY" ] || { echo "brew --prefix llvm llvm-objcopy is not the llvm@20 binary"; exit 1; }
+          # Linker smoke test mirroring patch-xnu-entry-probe.py / package-sheng-boot.py:
+          # Xcode clang assembles aarch64-none-elf, ld.lld links it, llvm-size/llvm-readelf inspect it.
+          cat > "$OBJTEST/probe.s" <<'ASM'
+          .globl _start
+          _start:
+            mov x0, #0
+            ret
+          ASM
+          clang --target=aarch64-none-elf -c "$OBJTEST/probe.s" -o "$OBJTEST/probe.o"
+          ld.lld -Ttext=0x40080000 -e _start "$OBJTEST/probe.o" -o "$OBJTEST/probe.elf"
+          [ -s "$OBJTEST/probe.elf" ] || { echo "ld.lld produced no output"; exit 1; }
+          llvm-size "$OBJTEST/probe.elf" >/dev/null || { echo "llvm-size failed on linked ELF"; exit 1; }
+          READELF_HDR="$(llvm-readelf -h "$OBJTEST/probe.elf" || true)"
+          case "$READELF_HDR" in
+            *AArch64*) ;;
+            *) echo "llvm-readelf did not report AArch64: $READELF_HDR"; exit 1 ;;
+          esac
           rm -rf "$OBJTEST"
-          echo "llvm-objcopy Mach-O smoke test OK"
+          echo "llvm-objcopy Mach-O + ld.lld ELF smoke tests OK"
           echo "--- effective PATH ---"
           echo "$PATH"
           [ "$ok" = 1 ]
