@@ -233,13 +233,17 @@ jobs:
             https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-macos-universal-release.tar.gz
           echo "acda3719606175cb4617ef6b510ddf5048d46b9106c7c4482c377b176cb43972  $GLSLANG_TARBALL" | shasum -a 256 -c -
           GLSLANG_DIR="$HOME/glslang-16.7.0"
+          rm -rf "$GLSLANG_DIR"
           mkdir -p "$GLSLANG_DIR"
-          tar -xzf "$GLSLANG_TARBALL" -C "$GLSLANG_DIR" --strip-components=1
+          # Do not strip prefixes: this bundle is rooted at bin/ include/ lib/, so --strip-components=1
+          # would extract bin/glslang as a file named glslang and collide with include/glslang/.
+          tar -xzf "$GLSLANG_TARBALL" -C "$GLSLANG_DIR"
           rm -f "$GLSLANG_TARBALL"
-          GLSLANG_VALIDATOR="$GLSLANG_DIR/glslangValidator"
-          [ -x "$GLSLANG_VALIDATOR" ] || { echo "missing executable glslangValidator at $GLSLANG_VALIDATOR"; exit 1; }
-          [ -x "$GLSLANG_DIR/glslang" ] || { echo "missing executable glslang at $GLSLANG_DIR/glslang"; exit 1; }
-          GLSLANG_BIN="$GLSLANG_DIR"
+          GLSLANG_VALIDATOR="$(find "$GLSLANG_DIR" -name glslangValidator -print | head -n 1)"
+          [ -n "$GLSLANG_VALIDATOR" ] || { echo "missing glslangValidator under $GLSLANG_DIR"; find "$GLSLANG_DIR" -maxdepth 4 | head -60; exit 1; }
+          GLSLANG_BIN="$(dirname "$GLSLANG_VALIDATOR")"
+          [ -x "$GLSLANG_VALIDATOR" ] || { echo "glslangValidator is not executable at $GLSLANG_VALIDATOR"; ls -la "$GLSLANG_BIN"; exit 1; }
+          [ -x "$GLSLANG_BIN/glslang" ] || { echo "missing executable glslang next to $GLSLANG_VALIDATOR"; ls -la "$GLSLANG_BIN"; exit 1; }
           
           # EDK2 CLANGPDB symlinks; bundled LLVM stays OFF PATH so Xcode clang builds XNU/macOS.
           TOOLCHAIN_DIR="$(pwd)/uefi-toolchain"
@@ -330,7 +334,7 @@ jobs:
           rustc --version
           cargo --version
           bison --version | head -1
-          lipo -archs "$GLSLANG_DIR/glslang"
+          lipo -archs "$GLSLANG_BIN/glslang"
           "$GLSLANG_VALIDATOR" --version | head -1
           echo "--- effective PATH ---"
           echo "$PATH"
