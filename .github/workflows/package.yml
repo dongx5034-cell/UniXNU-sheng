@@ -208,13 +208,33 @@ jobs:
           DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
           DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
 
+      - name: runner environment record
+        run: |
+          echo "--- runner / host ---"
+          uname -a
+          echo "arch: $(uname -m)"
+          sw_vers
+          echo "--- disk space ---"
+          df -h /
+          df -h "$HOME"
+          echo "--- memory ---"
+          sysctl -n hw.memsize | awk '{printf "%.1f GiB RAM\n", $1/1024/1024/1024}'
+
       - name: tools
         run: |
-          brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang
-          LLVM_PREFIX=$(brew --prefix llvm)
-          LLD_PREFIX=$(brew --prefix lld)
+          brew install dtc cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang
+          # Official LLVM 19.1.7 macOS X64 bundle (Homebrew no longer ships x86_64 llvm/lld bottles).
+          LLVM_TARBALL="/tmp/llvm.tar.xz"
+          curl -fsSL -o "$LLVM_TARBALL" https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/LLVM-19.1.7-macOS-X64.tar.xz
+          echo "49405e75fbe7ad6f8139a33f59ec8c5112b75b3027405c7b92d19f4c6f02c78a  $LLVM_TARBALL" | shasum -a 256 -c -
+          LLVM_DIR="$HOME/llvm-19.1.7"
+          mkdir -p "$LLVM_DIR"
+          tar -xJf "$LLVM_TARBALL" -C "$LLVM_DIR" --strip-components=1
+          rm -f "$LLVM_TARBALL"
+          LLVM_PREFIX="$LLVM_DIR/bin"
+          LLD_PREFIX="$LLVM_DIR/bin"
           BISON_PREFIX=$(brew --prefix bison)
-          # Keep Homebrew llvm OFF PATH so Xcode clang compiles XNU/macOS cleanly.
+          # Keep the bundled LLVM OFF PATH so Xcode clang compiles XNU/macOS cleanly.
           {
             echo "$HOME/.cargo/bin"
             echo "$BISON_PREFIX/bin"
@@ -222,9 +242,9 @@ jobs:
           TOOLCHAIN_DIR="$(pwd)/uefi-toolchain"
           mkdir -p "$TOOLCHAIN_DIR"
           for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
-            ln -sf "$LLVM_PREFIX/bin/$name" "$TOOLCHAIN_DIR/$name"
+            ln -sf "$LLVM_PREFIX/$name" "$TOOLCHAIN_DIR/$name"
           done
-          ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
+          ln -sf "$LLD_PREFIX/lld-link" "$TOOLCHAIN_DIR/lld-link"
           echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$GITHUB_ENV"
           echo "NATIVE_METAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
           echo "UNIXNU_NATIVEMETAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
@@ -249,9 +269,16 @@ jobs:
                    mformat mcopy ipsw unifdef zstd; do
             command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
           done
-          for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+          # Verify the official LLVM bundle's six tools exist and are executable, and record versions.
+          for t in clang lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
             [ -x "$TOOLCHAIN_DIR/$t" ] || { echo "missing LLVM tool: $t"; ok=0; }
           done
+          echo "--- official LLVM tool versions ---"
+          "$TOOLCHAIN_DIR/clang" --version | head -1
+          "$TOOLCHAIN_DIR/lld-link" --version
+          "$TOOLCHAIN_DIR/llvm-objcopy" --version | head -1
+          echo "--- Xcode clang ---"
+          clang --version | head -1
           [ "$ok" = 1 ]
 
       - name: platform seed
