@@ -266,7 +266,16 @@ jobs:
           exec "$BREW_BIN" "\$@"
           EOF
           chmod +x "$HOME/.brew-shim/brew"
-          for name in llvm-objcopy llvm-nm llvm-objdump llvm-as; do
+          # Mach-O capable llvm-objcopy: scripts run `llvm-objcopy --remove-section=... --globalize-symbol=...`.
+          # LLVM 19.1.7 rejects --globalize-symbol on Mach-O ("option is not supported for MachO");
+          # upstream LLVM 20+ supports it, and the macos-26 image ships Homebrew llvm@20 (20.1.8).
+          OBJCOPY=""
+          for cand in "$("$BREW_BIN" --prefix llvm@20 2>/dev/null || true)/bin/llvm-objcopy" /usr/local/opt/llvm@20/bin/llvm-objcopy /opt/homebrew/opt/llvm@20/bin/llvm-objcopy; do
+            if [ -n "$cand" ] && [ -x "$cand" ]; then OBJCOPY="$cand"; break; fi
+          done
+          [ -n "$OBJCOPY" ] || { echo "missing Mach-O capable llvm-objcopy (Homebrew llvm@20 not found)"; exit 1; }
+          ln -sf "$OBJCOPY" "$HOME/.llvm-binutils/llvm-objcopy"
+          for name in llvm-nm llvm-objdump llvm-as; do
             ln -sf "$LLVM_PREFIX/$name" "$HOME/.llvm-binutils/$name"
           done
           
@@ -336,6 +345,20 @@ jobs:
           bison --version | head -1
           lipo -archs "$GLSLANG_BIN/glslang"
           "$GLSLANG_VALIDATOR" --version | head -1
+          echo "--- Mach-O llvm-objcopy smoke test ---"
+          echo "using $OBJCOPY"
+          "$OBJCOPY" --version | head -1
+          OBJTEST=$(mktemp -d)
+          cat > "$OBJTEST/init.cpp" <<'CPP'
+          struct ProbeInit { ProbeInit(); };
+          static ProbeInit g_probe_init;
+          ProbeInit::ProbeInit() {}
+          CPP
+          clang++ -arch arm64 -c "$OBJTEST/init.cpp" -o "$OBJTEST/init.o"
+          "$OBJCOPY" --remove-section=__DATA,__mod_init_func --globalize-symbol=__GLOBAL__sub_I_init.cpp "$OBJTEST/init.o" "$OBJTEST/init.late.o"
+          [ -s "$OBJTEST/init.late.o" ] || { echo "llvm-objcopy produced no output"; exit 1; }
+          rm -rf "$OBJTEST"
+          echo "llvm-objcopy Mach-O smoke test OK"
           echo "--- effective PATH ---"
           echo "$PATH"
           [ "$ok" = 1 ]
