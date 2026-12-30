@@ -287,6 +287,11 @@ jobs:
             if [ -n "$cand" ] && [ -x "$cand" ]; then OBJCOPY="$cand"; break; fi
           done
           [ -n "$OBJCOPY" ] || { echo "missing Mach-O capable llvm-objcopy (Homebrew llvm@20 not found)"; exit 1; }
+          # Device scripts (build-sheng-hid-input.py, build-gop-legacy-display-27.py, build-gop-framebuffer.py,
+          # build-ath12k-wifi.py, ...) resolve it as `$(brew --prefix llvm)/bin/llvm-objcopy`, and our brew
+          # shim answers `--prefix llvm` with $LLVM_DIR. Point that path at the Mach-O capable llvm@20
+          # objcopy too, so every call site gets a working binary; everything else in $LLVM_DIR stays 19.1.7.
+          ln -sf "$OBJCOPY" "$LLVM_DIR/bin/llvm-objcopy"
           ln -sf "$OBJCOPY" "$HOME/.llvm-binutils/llvm-objcopy"
           for name in llvm-nm llvm-objdump llvm-as; do
             ln -sf "$LLVM_PREFIX/$name" "$HOME/.llvm-binutils/$name"
@@ -370,6 +375,20 @@ jobs:
           clang++ -arch arm64 -c "$OBJTEST/init.cpp" -o "$OBJTEST/init.o"
           "$OBJCOPY" --remove-section=__DATA,__mod_init_func --globalize-symbol=__GLOBAL__sub_I_init.cpp "$OBJTEST/init.o" "$OBJTEST/init.late.o"
           [ -s "$OBJTEST/init.late.o" ] || { echo "llvm-objcopy produced no output"; exit 1; }
+          # Second invocation style used by build-ath12k-wifi.py and build-native-metal-plugin.py: --redefine-syms.
+          printf '_missing_symbol _renamed_symbol\n' > "$OBJTEST/rename.txt"
+          "$OBJCOPY" --redefine-syms="$OBJTEST/rename.txt" "$OBJTEST/init.o" "$OBJTEST/init.renamed.o" 2>/dev/null || true
+          cat > "$OBJTEST/keep.cpp" <<'CPP'
+          extern "C" int keep_me() { return 7; }
+          CPP
+          clang++ -arch arm64 -c "$OBJTEST/keep.cpp" -o "$OBJTEST/keep.o"
+          printf 'keep_me keep_me_renamed\n' > "$OBJTEST/rename.txt"
+          "$OBJCOPY" --redefine-syms="$OBJTEST/rename.txt" "$OBJTEST/keep.o" "$OBJTEST/keep.renamed.o"
+          [ -s "$OBJTEST/keep.renamed.o" ] || { echo "--redefine-syms produced no output"; exit 1; }
+          # Every llvm-objcopy spelling actually used by the build must resolve to this Mach-O capable binary.
+          [ "$("$LLVM_DIR/bin/llvm-objcopy" --version | head -1)" = "$("$OBJCOPY" --version | head -1)" ] || { echo "LLVM_DIR llvm-objcopy is not the llvm@20 binary"; exit 1; }
+          [ "$("$HOME/.llvm-binutils/llvm-objcopy" --version | head -1)" = "$("$OBJCOPY" --version | head -1)" ] || { echo ".llvm-binutils llvm-objcopy is not the llvm@20 binary"; exit 1; }
+          [ "$("$SHIM_BREW" --prefix llvm)/bin/llvm-objcopy" -ef "$OBJCOPY" ] || { echo "brew --prefix llvm llvm-objcopy is not the llvm@20 binary"; exit 1; }
           rm -rf "$OBJTEST"
           echo "llvm-objcopy Mach-O smoke test OK"
           echo "--- effective PATH ---"
